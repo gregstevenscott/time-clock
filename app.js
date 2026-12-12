@@ -1,8 +1,10 @@
 // Time Clock: clock in and out on your phone, keep proof of every shift, send it to your PC at home.
 // Everything is saved on this phone (localStorage key tc.v1). Nothing goes to the internet.
+import { logError, logWarn, logInfo, readLog, clearLog, toLine, linesSince, logText } from './log.js'
 import { KINDS, dayKey, shiftMinutes, dayTotals, byDay, hm, hours, timeOf } from './timecalc.js'
 
 const KEY = 'tc.v1'
+const VERSION = 2
 const $ = (s) => document.querySelector(s)
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8)
@@ -15,11 +17,17 @@ const toLocalInput = (iso) => { const d = new Date(iso); d.setMinutes(d.getMinut
 const fromLocalInput = (v) => new Date(v).toISOString()
 
 function load() {
-  try { const s = JSON.parse(localStorage.getItem(KEY)); if (s?.entries) return s } catch { /* first run */ }
+  try { const s = JSON.parse(localStorage.getItem(KEY)); if (s?.entries) return s } catch (e) {
+    // Saved hours that can't be read: keep a copy so they can be rescued, and write it in the error log.
+    try { localStorage.setItem(KEY + '.unreadable-' + Date.now(), localStorage.getItem(KEY)) } catch { /* storage full */ }
+    logError('load', e)
+  }
   return { v: 1, deviceId: uid(), entries: [], notes: {}, settings: { roundMode: 'day', minCalloutMin: 0, pcIp: '', code: '', name: '', employer: '' }, syncedUpTo: '', lastSync: '' }
 }
 let S = load()
-const save = () => localStorage.setItem(KEY, JSON.stringify(S))
+const save = () => {
+  try { localStorage.setItem(KEY, JSON.stringify(S)) } catch (e) { logError('save', e); alert('Your phone could not save this change (storage full?). Free up some space, then try again.') }
+}
 let view = 'today', msg = '', warn = false, chosenKind = null
 
 const open = () => S.entries.find((e) => !e.end && !e.deleted)
@@ -31,6 +39,8 @@ const say = (m, w = false) => { msg = m; warn = w }
 function clockIn() {
   if (open()) return
   const t = nowIso()
+  // Sanity check: a saved shift that starts later than "now" means the phone's clock jumped back.
+  if (S.entries.some((x) => !x.deleted && x.start > t)) logWarn('clock in', "A saved shift starts later than the phone's current time (phone clock changed?)")
   const e = { id: uid(), kind: chosenKind || defaultKind(), start: t, end: null, note: '', source: 'clock', createdAt: t, updatedAt: t, history: [] }
   S.entries.push(e); chosenKind = null; save()
   if (navigator.vibrate) navigator.vibrate(80)
@@ -39,6 +49,8 @@ function clockIn() {
 function clockOut() {
   const e = open(); if (!e) return
   e.end = nowIso(); e.endedAt = e.end; touch(e); save()
+  if (e.end < e.start) logWarn('clock out', "Shift ends before it starts (phone clock changed?)")
+  else if (shiftMinutes(e) > 24 * 60) logWarn('clock out', 'Shift longer than 24 hours (forgot to clock out?)')
   if (navigator.vibrate) navigator.vibrate([60, 60, 60])
   say(`Clocked out at ${timeOf(e.end)}. That shift: ${hm(shiftMinutes(e))}.`); render()
 }
@@ -217,7 +229,12 @@ function settings() {
       <p class="dim">Your hours live only on this phone until you sync. A backup file is a second copy you can keep in Google Drive or email to yourself.</p>
       <div class="btns"><button class="btn ghost" id="bak">Download backup file</button><button class="btn ghost" id="res">Restore from file</button></div>
       <input type="file" id="resFile" accept=".json,application/json" hidden></div>
-    <p class="dim">${S.entries.length} shifts stored. App version 1.</p>`
+    <div class="card"><h2>Error log</h2>
+      <p class="dim">If something seems wrong, tap Copy log and paste it to Claude. It lists program and phone problems with the time they happened, never your hours or notes. New problems are also sent to the PC with each Sync. Kept 30 days.</p>
+      ${(() => { const l = readLog(), p = l.filter((e) => e.level !== 'info'); return `<p>${p.length ? `<b style="color:var(--amber)">${p.length} problem${p.length === 1 ? '' : 's'} in the last 30 days</b>` : '<b style="color:var(--green)">No problems in the last 30 days</b>'}</p>
+      <pre style="white-space:pre-wrap;font-size:11px;max-height:220px;overflow:auto;background:#0f172a;border-radius:8px;padding:8px">${esc(l.slice(-60).reverse().map(toLine).join('\n') || 'Nothing logged.')}</pre>` })()}
+      <div class="btns"><button class="btn" id="copyLog">Copy log</button><button class="btn ghost" id="clearLog">Empty</button></div></div>
+    <p class="dim">${S.entries.length} shifts stored. App version ${VERSION}.</p>`
 }
 
 // ---------- Sync to the PC helper ----------
@@ -234,13 +251,15 @@ function sync(all) {
   const entries = S.entries.filter((e) => e.updatedAt > since)
   const notes = Object.fromEntries(Object.entries(S.notes).filter(([, n]) => n.updatedAt > since))
   const upTo = [...S.entries.map((e) => e.updatedAt), ...Object.values(S.notes).map((n) => n.updatedAt)].sort().pop() || nowIso()
-  const payload = { v: 1, device: S.deviceId, code, upTo, settings: s, entries, notes, back: location.origin + location.pathname }
+  const log = linesSince(S.logSentUpTo)
+  const payload = { v: 1, device: S.deviceId, code, upTo, settings: s, entries, notes, log, back: location.origin + location.pathname }
+  S.logSending = new Date().toISOString(); save()
   location.href = `http://${ip}:5181/receive#${b64(JSON.stringify(payload))}`
 }
 function readReceipt() {
   const h = new URLSearchParams(location.hash.slice(1))
-  if (h.has('ack')) { S.syncedUpTo = h.get('ack'); S.lastSync = nowIso(); save(); say(`Synced to your PC: ${h.get('n')} change(s) saved. ${h.get('total')} shifts on the PC in all.`) }
-  if (h.has('syncerr')) say('Sync did not work: ' + h.get('syncerr'), true)
+  if (h.has('ack')) { S.syncedUpTo = h.get('ack'); S.lastSync = nowIso(); if (S.logSending) S.logSentUpTo = S.logSending; save(); logInfo('sync', `Synced ${h.get('n')} change(s)`); say(`Synced to your PC: ${h.get('n')} change(s) saved. ${h.get('total')} shifts on the PC in all.`) }
+  if (h.has('syncerr')) { say('Sync did not work: ' + h.get('syncerr'), true); logWarn('sync', 'PC refused the sync: ' + h.get('syncerr')) }
   if (h.toString()) history.replaceState(null, '', location.pathname)
 }
 
@@ -261,12 +280,18 @@ function render() {
   })
   ;['pcIp', 'code'].forEach((id) => { const el = document.getElementById(id); if (el) el.onchange = () => { S.settings[id] = el.value.trim(); save() } })
   on('bak', () => download(`time-clock-backup-${dayKey(new Date())}.json`, JSON.stringify({ app: 'time-clock', ...S }, null, 1), 'application/json'))
+  on('copyLog', async () => {
+    const t = logText(VERSION)
+    try { await navigator.clipboard.writeText(t); say('Log copied. Paste it into your message to Claude.') } catch { say('Could not copy on this phone. Use Sync instead: the log goes to the PC too.', true) }
+    render()
+  })
+  on('clearLog', () => { if (confirm('Empty the error log on this phone?')) { clearLog(); render() } })
   on('res', () => $('#resFile').click())
   const rf = $('#resFile'); if (rf) rf.onchange = async () => {
     const f = rf.files[0]; if (!f) return
     try { const d = JSON.parse(await f.text()); if (d.app !== 'time-clock' || !Array.isArray(d.entries)) throw 0
       if (!confirm(`Replace what's on this phone with the backup (${d.entries.length} shifts)?`)) return
-      delete d.app; S = d; save(); say('Backup restored.') } catch { say('That file is not a Time Clock backup.', true) }
+      delete d.app; S = d; save(); say('Backup restored.') } catch (e) { say('That file is not a Time Clock backup.', true); logWarn('restore', 'Not a Time Clock backup: ' + (e?.message || 'wrong file')) }
     render()
   }
   const sf = $('#sFrom'), st = $('#sTo'); if (sf) { sf.onchange = () => { S.sheetFrom = sf.value; save(); render() }; st.onchange = () => { S.sheetTo = st.value; save(); render() } }
