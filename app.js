@@ -4,7 +4,7 @@ import { logError, logWarn, logInfo, readLog, clearLog, toLine, linesSince, logT
 import { KINDS, dayKey, shiftMinutes, dayTotals, byDay, hm, hours, timeOf } from './timecalc.js'
 
 const KEY = 'tc.v1'
-const VERSION = 2
+const VERSION = 3
 const $ = (s) => document.querySelector(s)
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8)
@@ -30,6 +30,8 @@ const save = () => {
 }
 let view = 'today', msg = '', warn = false, chosenKind = null
 
+// Practice shifts only show (and count) while Practice mode is on, so they never mix with real hours.
+const live = () => S.entries.filter((e) => S.settings.practice || !e.test)
 const open = () => S.entries.find((e) => !e.end && !e.deleted)
 const defaultKind = () => { const d = new Date(), m = d.getHours() * 60 + d.getMinutes(); return d.getDay() >= 1 && d.getDay() <= 5 && m >= 8 * 60 + 30 && m < 17 * 60 + 30 ? 'regular' : 'oncall' }
 const touch = (e) => { e.updatedAt = nowIso() }
@@ -41,7 +43,7 @@ function clockIn() {
   const t = nowIso()
   // Sanity check: a saved shift that starts later than "now" means the phone's clock jumped back.
   if (S.entries.some((x) => !x.deleted && x.start > t)) logWarn('clock in', "A saved shift starts later than the phone's current time (phone clock changed?)")
-  const e = { id: uid(), kind: chosenKind || defaultKind(), start: t, end: null, note: '', source: 'clock', createdAt: t, updatedAt: t, history: [] }
+  const e = { id: uid(), kind: chosenKind || defaultKind(), start: t, end: null, note: '', source: 'clock', createdAt: t, updatedAt: t, history: [], ...(S.settings.practice ? { test: true } : {}) }
   S.entries.push(e); chosenKind = null; save()
   if (navigator.vibrate) navigator.vibrate(80)
   say(`Clocked in at ${timeOf(t)} (${KINDS[e.kind]}).`); render()
@@ -52,7 +54,7 @@ function clockOut() {
   if (e.end < e.start) logWarn('clock out', "Shift ends before it starts (phone clock changed?)")
   else if (shiftMinutes(e) > 24 * 60) logWarn('clock out', 'Shift longer than 24 hours (forgot to clock out?)')
   if (navigator.vibrate) navigator.vibrate([60, 60, 60])
-  say(`Clocked out at ${timeOf(e.end)}. That shift: ${hm(shiftMinutes(e))}.`); render()
+  say(`Clocked out at ${timeOf(e.end)}, that shift was ${hm(shiftMinutes(e))}.`); render()
 }
 
 // ---------- Editing (the original times are always kept in the history) ----------
@@ -67,6 +69,7 @@ function editDialog(e, dayForNew) {
     <label>Started</label><input id="fStart" type="datetime-local" value="${toLocalInput(base.start)}">
     <label>Ended ${!isNew && !e.end ? '(still clocked in: leave empty)' : ''}</label><input id="fEnd" type="datetime-local" value="${base.end ? toLocalInput(base.end) : ''}">
     <label>What was the call about? (optional)</label><input id="fNote" value="${esc(base.note)}" placeholder="e.g. pump alarm at shop">
+    <label style="display:flex;gap:8px;align-items:center;color:var(--text)"><input type="checkbox" id="fTest" style="width:auto" ${base.test || (isNew && S.settings.practice) ? 'checked' : ''}> Practice shift (not real work: left out of totals, the PC and timesheets)</label>
     <label>Why the change? (kept with the shift)</label><input id="fWhy" placeholder="${isNew ? 'e.g. forgot to clock in' : 'e.g. forgot to clock out'}">
     <div class="btns">
       <button class="btn" id="fSave">Save</button>
@@ -85,16 +88,18 @@ function editDialog(e, dayForNew) {
     if (!why) return ($('#fErr').textContent = 'Please write a short reason. It makes your record believable later.')
     const t = nowIso()
     if (isNew) {
-      S.entries.push({ id: uid(), kind, start, end, note, source: 'manual', createdAt: t, updatedAt: t, history: [{ at: t, reason: why, changes: { added: [null, 'by hand'] } }] })
+      S.entries.push({ id: uid(), kind, start, end, note, source: 'manual', createdAt: t, updatedAt: t, history: [{ at: t, reason: why, changes: { added: [null, 'by hand'] } }], ...(S.settings.practice || $('#fTest').checked ? { test: true } : {}) })
     } else {
       const changes = {}
       if (kind !== e.kind) changes.kind = [e.kind, kind]
       if (start !== e.start) changes.start = [e.start, start]
       if (end !== e.end) changes.end = [e.end, end]
       if (note !== (e.note || '')) changes.note = [e.note || '', note]
+      const test = $('#fTest').checked
+      if (test !== !!e.test) changes.practice = [!!e.test, test]
       if (!Object.keys(changes).length) return d.close()
       if (!e.original) e.original = { kind: e.kind, start: e.start, end: e.end }
-      Object.assign(e, { kind, start, end, note }); e.history.push({ at: t, reason: why, changes }); touch(e)
+      Object.assign(e, { kind, start, end, note }); if (test) e.test = true; else delete e.test; e.history.push({ at: t, reason: why, changes }); touch(e)
     }
     save(); d.close(); say('Saved. The original times are kept in the shift history.'); render()
   }
@@ -112,7 +117,7 @@ function historyText(e) {
   return e.history.map((h) => `${fullStamp(h.at)}: ${Object.entries(h.changes).map(([k, [a, b]]) => k === 'added' ? 'added by hand' : k === 'removed' ? 'removed' : `${k} ${f(k, a)} → ${f(k, b)}`).join(', ')} (${esc(h.reason)})`).join('<br>')
 }
 
-const tags = (e) => `${e.kind === 'oncall' ? '<span class="tag oncall">On-call</span>' : '<span class="tag">Regular</span>'}${e.source === 'manual' ? '<span class="tag manual">added by hand</span>' : ''}${e.original ? '<span class="tag edited">edited</span>' : ''}`
+const tags = (e) => `${e.kind === 'oncall' ? '<span class="tag oncall">On-call</span>' : '<span class="tag">Regular</span>'}${e.source === 'manual' ? '<span class="tag manual">added by hand</span>' : ''}${e.original ? '<span class="tag edited">edited</span>' : ''}${e.test ? '<span class="tag" style="background:#0369a1;color:white">PRACTICE</span>' : ''}`
 
 function shiftRows(list) {
   if (!list.length) return '<p class="dim">No shifts.</p>'
@@ -139,7 +144,7 @@ function notesBox(k) {
 // ---------- Screens ----------
 function today() {
   const o = open(), k = dayKey(new Date())
-  const list = byDay(S.entries)[k] || []
+  const list = byDay(live())[k] || []
   const kind = chosenKind || defaultKind()
   return `
     <div class="card">
@@ -154,7 +159,7 @@ function today() {
 }
 
 function days() {
-  const g = byDay(S.entries)
+  const g = byDay(live())
   const keys = Object.keys(g)
   if (!keys.length) return '<div class="card"><p class="dim">No shifts yet. Clock in on the Today screen.</p></div>'
   return `<div class="card"><h2>Your days</h2>${keys.slice(0, 120).map((k) => { const t = dayTotals(g[k], S.settings)
@@ -163,7 +168,7 @@ function days() {
 }
 
 function day(k) {
-  const all = S.entries.filter((e) => dayKey(e.start) === k)
+  const all = live().filter((e) => dayKey(e.start) === k)
   const list = all.filter((e) => !e.deleted), gone = all.filter((e) => e.deleted)
   return `<div class="btns no-print" style="margin:0 0 12px"><button class="btn ghost" id="back">‹ All days</button></div>
     <div class="card"><h2>${longDate(k)}</h2>${totalsBox(list)}<div style="margin-top:8px">${shiftRows(list)}</div>
@@ -174,11 +179,11 @@ function day(k) {
 
 function sheet() {
   const to = S.sheetTo || dayKey(new Date()), from = S.sheetFrom || dayKey(Date.now() - 13 * 864e5)
-  const g = byDay(S.entries), keys = Object.keys(g).filter((k) => k >= from && k <= to).sort()
+  const g = byDay(live()), keys = Object.keys(g).filter((k) => k >= from && k <= to).sort()
   let reg = 0, call = 0, n = 0
   const rows = keys.map((k) => { const t = dayTotals(g[k], S.settings); reg += t.regular.counted; call += t.oncall.counted; n += t.oncall.count
     return `<tr><td><b>${shortDate(k)}</b></td><td>${g[k].map((e) => `${timeOf(e.start)}–${timeOf(e.end)} ${e.kind === 'oncall' ? '(call)' : '(reg)'}${e.source === 'manual' ? ' *by hand' : ''}${e.original ? ' *edited' : ''}${e.note ? ` <i>${esc(e.note)}</i>` : ''}${e.original ? `<div class="hist">${historyText(e)}</div>` : ''}`).join('<br>')}
-      ${S.notes[k]?.text ? `<div class="dim">Note: ${esc(S.notes[k].text)}</div>` : ''}</td><td>${hours(t.regular.counted)}</td><td>${hours(t.oncall.counted)}</td></tr>` }).join('')
+      ${S.notes[k]?.text && (S.settings.practice || !S.notes[k].test) ? `<div class="dim">Note: ${esc(S.notes[k].text)}</div>` : ''}</td><td>${hours(t.regular.counted)}</td><td>${hours(t.oncall.counted)}</td></tr>` }).join('')
   const s = S.settings
   return `<div class="card no-print"><h2>Timesheet</h2>
       <div class="tot"><div><label>From</label><input type="date" id="sFrom" value="${from}"></div><div><label>To</label><input type="date" id="sTo" value="${to}"></div></div>
@@ -200,7 +205,7 @@ function csv() {
   const to = S.sheetTo || dayKey(new Date()), from = S.sheetFrom || dayKey(Date.now() - 13 * 864e5)
   const q = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`
   const lines = [['Day', 'Type', 'Clock in', 'Clock out', 'Minutes', 'How recorded', 'Original clock in', 'Original clock out', 'Note'].join(',')]
-  for (const e of S.entries.filter((x) => !x.deleted && dayKey(x.start) >= from && dayKey(x.start) <= to).sort((a, b) => a.start.localeCompare(b.start)))
+  for (const e of live().filter((x) => !x.deleted && dayKey(x.start) >= from && dayKey(x.start) <= to).sort((a, b) => a.start.localeCompare(b.start)))
     lines.push([dayKey(e.start), KINDS[e.kind], fullStamp(e.start), e.end ? fullStamp(e.end) : '', shiftMinutes(e), e.source === 'manual' ? 'added by hand' : e.original ? 'clocked live, then edited' : 'clocked live', e.original ? fullStamp(e.original.start) : '', e.original?.end ? fullStamp(e.original.end) : '', e.note].map(q).join(','))
   download(`timesheet-${from}-to-${to}.csv`, lines.join('\r\n'), 'text/csv')
 }
@@ -213,7 +218,12 @@ function download(name, text, type) {
 function settings() {
   const s = S.settings
   const changed = S.entries.filter((e) => e.updatedAt > (S.syncedUpTo || '')).length + Object.values(S.notes).filter((n) => n.updatedAt > (S.syncedUpTo || '')).length
-  return `<div class="card"><h2>Send to my PC</h2>
+  const nTest = S.entries.filter((e) => e.test).length
+  return `<div class="card"><h2>Practice mode</h2>
+      <p class="dim">Turn this on to try the app. Shifts and notes you make while it's on are marked PRACTICE: they're left out of your real totals, Budget &amp; Bills and timesheets, and you can delete them all at once when you're done. Real shifts can't be deleted that way, so your proof stays safe.</p>
+      <div class="btns"><button class="btn ${s.practice ? '' : 'ghost'}" id="practice">${s.practice ? 'Practice mode is ON: tap to turn off' : 'Turn on practice mode'}</button>
+      <button class="btn danger" id="delTest" ${nTest ? '' : 'disabled'}>Delete ${nTest} practice shift${nTest === 1 ? '' : 's'}</button></div></div>
+    <div class="card"><h2>Send to my PC</h2>
       <p class="dim">At home, with the phone on your Wi-Fi and the Time Clock helper running on the PC ("Start Time Clock helper.bat" in your Budget &amp; Bills folder), tap Sync. The helper window shows the PC address and the phone code.</p>
       <label>PC address (from the helper window, like 192.168.1.25)</label><input id="pcIp" inputmode="decimal" value="${esc(s.pcIp)}" placeholder="192.168.1.25">
       <label>Phone code (6 digits, from the helper window)</label><input id="code" inputmode="numeric" value="${esc(s.code)}" placeholder="123456">
@@ -252,7 +262,7 @@ function sync(all) {
   const notes = Object.fromEntries(Object.entries(S.notes).filter(([, n]) => n.updatedAt > since))
   const upTo = [...S.entries.map((e) => e.updatedAt), ...Object.values(S.notes).map((n) => n.updatedAt)].sort().pop() || nowIso()
   const log = linesSince(S.logSentUpTo)
-  const payload = { v: 1, device: S.deviceId, code, upTo, settings: s, entries, notes, log, back: location.origin + location.pathname }
+  const payload = { v: 1, device: S.deviceId, code, upTo, settings: s, entries, notes, log, purge: S.purged || [], purgeNotes: S.purgedNotes || [], back: location.origin + location.pathname }
   S.logSending = new Date().toISOString(); save()
   location.href = `http://${ip}:5181/receive#${b64(JSON.stringify(payload))}`
 }
@@ -266,7 +276,7 @@ function readReceipt() {
 // ---------- Draw ----------
 function render() {
   const v = view.startsWith('day:') ? day(view.slice(4)) : { today, days, sheet, settings }[view]()
-  $('#app').innerHTML = (msg ? `<div class="msg ${warn ? 'warn' : ''}">${esc(msg)}</div>` : '') + v
+  $('#app').innerHTML = (S.settings.practice ? '<div class="msg" style="background:#0c4a6e;border-color:#0ea5e9">Practice mode is on: new shifts are marked PRACTICE and do not count. Turn it off in Sync &amp; settings when you start real work.</div>' : '') + (msg ? `<div class="msg ${warn ? 'warn' : ''}">${esc(msg)}</div>` : '') + v
   document.querySelectorAll('nav button').forEach((b) => b.classList.toggle('on', view.startsWith(b.dataset.v)))
   const pending = S.entries.filter((e) => e.updatedAt > (S.syncedUpTo || '')).length
   $('#syncInfo').innerHTML = S.lastSync ? `PC sync ${new Date(S.lastSync).toLocaleDateString('en-CA', { month: 'short', day: 'numeric' })}${pending ? `<br><span style="color:var(--amber)">${pending} not sent yet</span>` : ''}` : (S.entries.length ? '<span style="color:var(--amber)">Not synced yet</span>' : '')
@@ -280,6 +290,19 @@ function render() {
   })
   ;['pcIp', 'code'].forEach((id) => { const el = document.getElementById(id); if (el) el.onchange = () => { S.settings[id] = el.value.trim(); save() } })
   on('bak', () => download(`time-clock-backup-${dayKey(new Date())}.json`, JSON.stringify({ app: 'time-clock', ...S }, null, 1), 'application/json'))
+  on('practice', () => {
+    if (S.settings.practice && open()?.test) { say('Clock out of the practice shift first.', true); return render() }
+    if (!S.settings.practice && open()) { say('Clock out first, then turn on practice mode.', true); return render() }
+    S.settings.practice = !S.settings.practice; save(); say(S.settings.practice ? 'Practice mode on. Try anything; delete it all later.' : 'Practice mode off. New shifts are real again.'); render()
+  })
+  on('delTest', () => {
+    const t = S.entries.filter((e) => e.test)
+    if (!t.length || !confirm(`Delete ${t.length} practice shift(s) and practice notes from this phone? They'll also be removed from the PC at the next Sync.`)) return
+    S.purged = [...new Set([...(S.purged || []), ...t.map((e) => e.id)])]
+    S.entries = S.entries.filter((e) => !e.test)
+    for (const [k, n] of Object.entries(S.notes)) if (n.test) { delete S.notes[k]; S.purgedNotes = [...new Set([...(S.purgedNotes || []), k])] }
+    S.purgeUpdatedAt = nowIso(); save(); say('Practice shifts deleted. Sync at home to remove them from the PC too.'); render()
+  })
   on('copyLog', async () => {
     const t = logText(VERSION)
     try { await navigator.clipboard.writeText(t); say('Log copied. Paste it into your message to Claude.') } catch { say('Could not copy on this phone. Use Sync instead: the log goes to the PC too.', true) }
@@ -299,7 +322,7 @@ function render() {
   document.querySelectorAll('[data-edit]').forEach((r) => { r.onclick = () => editDialog(S.entries.find((e) => e.id === r.dataset.edit)) })
   document.querySelectorAll('[data-add]').forEach((b) => { b.onclick = () => editDialog(null, b.dataset.add) })
   document.querySelectorAll('[data-day]').forEach((r) => { r.onclick = () => go('day:' + r.dataset.day) })
-  document.querySelectorAll('[data-note]').forEach((t) => { t.oninput = () => { S.notes[t.dataset.note] = { text: t.value, updatedAt: nowIso(), createdAt: S.notes[t.dataset.note]?.createdAt || nowIso() }; save() } })
+  document.querySelectorAll('[data-note]').forEach((t) => { t.oninput = () => { const prev = S.notes[t.dataset.note], test = prev?.text && !prev.test ? false : !!S.settings.practice; S.notes[t.dataset.note] = { text: t.value, updatedAt: nowIso(), createdAt: prev?.createdAt || nowIso(), ...(test ? { test: true } : {}) }; save() } })
 }
 function go(v) { view = v; msg = ''; render(); scrollTo(0, 0) }
 document.querySelectorAll('nav button').forEach((b) => { b.onclick = () => go(b.dataset.v) })

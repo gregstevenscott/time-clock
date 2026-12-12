@@ -1,5 +1,5 @@
 // Lets the app open with no internet (at work, in a dead zone). Bump VERSION when the app changes.
-const VERSION = 'tc-2'
+const VERSION = 'tc-3'
 const FILES = ['./', 'index.html', 'app.js', 'log.js', 'timecalc.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png']
 self.addEventListener('install', (e) => { e.waitUntil(caches.open(VERSION).then((c) => c.addAll(FILES))); self.skipWaiting() })
 self.addEventListener('activate', (e) => { e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== VERSION).map((k) => caches.delete(k))))); self.clients.claim() })
