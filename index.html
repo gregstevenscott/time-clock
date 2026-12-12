@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f172a">
+<title>Time Clock</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<style>
+  :root { --bg:#0f172a; --card:#1e293b; --line:#334155; --text:#e2e8f0; --dim:#94a3b8; --green:#10b981; --red:#f43f5e; --blue:#0ea5e9; --amber:#f59e0b; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background:var(--bg); color:var(--text); font-size:16px; }
+  header { position:sticky; top:0; background:#020617; border-bottom:1px solid var(--line); padding:10px 14px; display:flex; align-items:center; gap:8px; z-index:5; }
+  header b { font-size:18px; }
+  header .sync { margin-left:auto; font-size:12px; color:var(--dim); text-align:right; }
+  main { padding:14px; padding-bottom:90px; max-width:640px; margin:0 auto; }
+  nav { position:fixed; bottom:0; left:0; right:0; display:flex; background:#020617; border-top:1px solid var(--line); padding-bottom:env(safe-area-inset-bottom); }
+  nav button { flex:1; background:none; border:0; color:var(--dim); padding:10px 0 12px; font-size:12px; }
+  nav button span { display:block; font-size:20px; }
+  nav button.on { color:var(--blue); }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:14px; margin-bottom:12px; }
+  h2 { font-size:16px; margin:0 0 10px; }
+  .big { width:100%; border:0; border-radius:18px; padding:26px 10px; font-size:26px; font-weight:700; color:white; }
+  .in { background:var(--green); } .out { background:var(--red); }
+  .kinds { display:flex; gap:8px; margin-bottom:12px; }
+  .kinds button { flex:1; padding:12px; border-radius:12px; border:2px solid var(--line); background:var(--card); color:var(--text); font-size:15px; }
+  .kinds button.on { border-color:var(--blue); background:#0c4a6e; }
+  .running { text-align:center; font-size:15px; color:var(--dim); margin:10px 0 0; }
+  .running b { display:block; font-size:34px; color:var(--text); font-variant-numeric:tabular-nums; }
+  .row { display:flex; justify-content:space-between; align-items:center; gap:8px; padding:9px 0; border-bottom:1px solid var(--line); }
+  .row:last-child { border-bottom:0; }
+  .dim { color:var(--dim); font-size:13px; }
+  .tag { font-size:11px; padding:2px 7px; border-radius:20px; background:#334155; color:#cbd5e1; margin-left:4px; white-space:nowrap; }
+  .tag.oncall { background:#7c2d12; color:#fed7aa; } .tag.edited { background:#713f12; color:#fde68a; } .tag.manual { background:#4c1d95; color:#ddd6fe; }
+  .tot { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+  .tot div { background:#0f172a; border-radius:10px; padding:10px; min-width:0; }
+  input[type=date] { min-width:0; }
+  .tot small { color:var(--dim); display:block; font-size:12px; } .tot b { font-size:22px; }
+  textarea, input, select { width:100%; background:#0f172a; color:var(--text); border:1px solid var(--line); border-radius:10px; padding:10px; font-size:16px; font-family:inherit; }
+  textarea { min-height:90px; }
+  label { display:block; font-size:13px; color:var(--dim); margin:10px 0 4px; }
+  .btn { background:var(--blue); color:white; border:0; border-radius:10px; padding:11px 14px; font-size:15px; font-weight:600; }
+  .btn.ghost { background:none; border:1px solid var(--line); color:var(--text); }
+  .btn.danger { background:none; border:1px solid var(--red); color:var(--red); }
+  .btns { display:flex; gap:8px; flex-wrap:wrap; margin-top:12px; }
+  .msg { background:#064e3b; border:1px solid var(--green); border-radius:10px; padding:10px; margin-bottom:12px; font-size:14px; }
+  .msg.warn { background:#451a03; border-color:var(--amber); }
+  .hist { font-size:12px; color:#fde68a; margin-top:4px; }
+  dialog { background:var(--card); color:var(--text); border:1px solid var(--line); border-radius:14px; width:min(94vw,520px); padding:16px; }
+  dialog::backdrop { background:rgba(0,0,0,.6); }
+  a { color:var(--blue); }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th, td { text-align:left; padding:5px 4px; border-bottom:1px solid var(--line); vertical-align:top; }
+  .print-only { display:none; }
+  @media print {
+    header, nav, .no-print { display:none !important; }
+    body { background:white; color:black; font-size:12px; }
+    main { padding:0; max-width:none; }
+    .card { border:0; padding:0; background:white; }
+    th, td { border-bottom:1px solid #999; color:black; }
+    .print-only { display:block; }
+    .tag { background:none !important; color:black !important; border:1px solid #666; }
+    .hist { color:black; }
+  }
+</style>
+</head>
+<body>
+<header><b>⏱ Time Clock</b><div class="sync" id="syncInfo"></div></header>
+<main id="app"></main>
+<nav class="no-print">
+  <button data-v="today"><span>⏱</span>Today</button>
+  <button data-v="days"><span>📅</span>Days</button>
+  <button data-v="sheet"><span>🖨</span>Timesheet</button>
+  <button data-v="settings"><span>⚙</span>Sync & settings</button>
+</nav>
+<dialog id="dlg"></dialog>
+<script type="module" src="app.js"></script>
+</body>
+</html>
